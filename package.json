@@ -1,0 +1,14 @@
+{
+  "name": "x402-summary",
+  "version": "1.0.0",
+  "description": "Terminal application to show top x402 services by payment volume",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "dotenv": "^17.2.3",
+    "node-fetch": "^3.3.2"
+  }
+}
