@@ -6,8 +6,10 @@ A terminal application that fetches and displays the top **x402 services** by pa
 
 - 🔍 Fetches x402 resources from the Coinbase Discovery API
 - 📊 Queries payment statistics using Bitquery GraphQL API
-- 📈 Displays top x402 services sorted by 7-day payment volume
+- 📈 Interactive menu system with three analytics options
 - 🎯 Shows comprehensive metrics: transaction counts, unique users, and payment amounts
+- 👥 Analyze top users of any x402 service
+- 💰 Track services paid by a specific address
 
 ## Prerequisites
 
@@ -47,10 +49,88 @@ npm start
 ```
 
 The application will:
-1. Fetch x402 resources from the discovery API
+1. Fetch x402 resources from the discovery API (one-time on startup)
 2. Extract unique payTo addresses
-3. Query Bitquery for payment statistics
-4. Display the top x402 services sorted by payment volume
+3. Display an interactive menu with three options
+
+## Interactive Menu Options
+
+The application features an interactive menu system that allows you to explore x402 services from different perspectives:
+
+### Option 1: Top Services (by Payment Volume)
+Displays the top x402 services ranked by 7-day payment volume. This is the default analytics view showing:
+- Service name and payTo address
+- Total payment amount in USDC (7 days)
+- Number of unique users
+- Transaction counts (7 days and 24 hours)
+
+**Usage**: Select option `1` from the menu
+
+### Option 2: Top Users of a Service
+Analyzes all users (buyers) who have paid a specific x402 service, sorted by their total payment amount in descending order.
+
+**Usage**: 
+1. Select option `2` from the menu
+2. Enter the service's payTo address when prompted
+3. View the top users ranked by their payment volume
+
+**Example**: Enter `0x83240485b70e5c820e5f180533fc6156470cfd0e` to see top users of the x402.lucyos.ai service
+
+### Option 3: Services Paid by an Address
+Shows all x402 services that a specific address has paid, with known x402 services highlighted.
+
+**Usage**:
+1. Select option `3` from the menu
+2. Enter the sender address when prompted
+3. View all services paid by that address, with known x402 services identified
+
+**Example**: Enter any wallet address to see which x402 services it has interacted with
+
+## Workflow
+
+Here's a typical workflow for using the application:
+
+```
+1. Start the application
+   $ npm start
+
+2. Wait for resources to load
+   → Application fetches x402 resources (one-time)
+   → Extracts payTo addresses
+
+3. Interactive menu appears
+   ============================================================
+   X402 SERVICES ANALYTICS
+   ============================================================
+   1. Top services (by payment volume)
+   2. Top users of a service
+   3. Services paid by an address
+   Press Ctrl+C to exit
+   ============================================================
+
+4. Select an option (1, 2, or 3)
+
+5. For options 2 and 3:
+   → Enter the requested address
+   → View results
+
+6. Menu reappears after each operation
+   → Select another option or press Ctrl+C to exit
+```
+
+### Example Workflow: Analyzing a Service
+
+```
+1. Start: npm start
+2. Wait for resource loading
+3. Select option 1 to see top services
+4. Find a service of interest (e.g., rank #5: x402.lucyos.ai)
+5. Select option 2
+6. Enter the service's payTo address: 0x83240485b70e5c820e5f180533fc6156470cfd0e
+7. View top users who paid this service
+8. Select option 3 to see what services a top user has paid
+9. Continue exploring or exit with Ctrl+C
+```
 
 ## Documentation
 
@@ -86,13 +166,30 @@ Here's an example of the top x402 services by payment volume:
 
 ## How It Works
 
+### Initial Setup
 1. **Resource Discovery**: Fetches x402 resources from the Coinbase Discovery API (limited to 300 resources to avoid rate limiting)
 2. **Address Extraction**: Extracts unique `payTo` addresses and associated resource URIs
-3. **Payment Analytics**: Queries Bitquery GraphQL API for each payTo address to get:
+3. **Service Mapping**: Creates a map of payTo addresses to service names for quick lookup
+
+### Option 1: Top Services
+1. **Batch Query**: Queries Bitquery GraphQL API for each payTo address to get:
    - 7-day payment volume (amount7days)
    - Total unique users
    - Transaction counts (7 days and 24 hours)
-4. **Ranking**: Sorts services by 7-day payment volume and displays the top 50
+2. **Ranking**: Sorts services by 7-day payment volume in descending order
+3. **Display**: Shows the top 50 services with formatted metrics
+
+### Option 2: Top Users of a Service
+1. **Query by Receiver**: Queries Bitquery for all transfers to a specific payTo address
+2. **Group by Sender**: Groups results by sender address (users/buyers)
+3. **Aggregate Metrics**: Calculates total amount, transaction counts per user
+4. **Sort & Display**: Ranks users by payment amount in descending order
+
+### Option 3: Services Paid by an Address
+1. **Query by Sender**: Queries Bitquery for all transfers from a specific sender address
+2. **Extract Receivers**: Gets all receiver addresses (services)
+3. **Match Services**: Matches receivers against known x402 services from the discovery API
+4. **Display**: Shows both known x402 services and unknown receivers, sorted by payment amount
 
 ## Configuration
 
@@ -119,6 +216,14 @@ The application includes built-in rate limiting:
 
 ### Missing services in results
 - Some services may have zero payment volume in the last 7 days and won't appear in the results.
+
+### Invalid address format
+- When prompted for an address in options 2 or 3, ensure you enter a valid Ethereum address starting with `0x`
+- The application will validate the format and prompt again if invalid
+
+### Exiting the application
+- Press `Ctrl+C` at any time to exit gracefully
+- The menu will loop continuously until you exit
 
 ## Resources
 

@@ -1,5 +1,6 @@
 import fetch from 'node-fetch';
 import { config } from 'dotenv';
+import readline from 'readline';
 
 config();
 const BITQUERY_API_URL = 'https://streaming.bitquery.io/graphql';
@@ -183,36 +184,178 @@ function extractServiceName(resource) {
   }
 }
 
-// Main function
-async function main() {
-  console.log('Fetching x402 resources...');
-  const resources = await fetchX402Resources();
-  
-  console.log(`Found ${resources.length} resources`);
-  console.log('Extracting payTo addresses and resources...\n');
-
-  // Extract unique payTo addresses with their associated resources
-  const payToMap = new Map();
-  
-  for (const item of resources) {
-    if (item.accepts && Array.isArray(item.accepts)) {
-      for (const accept of item.accepts) {
-        if (accept.payTo && accept.resource) {
-          const payTo = accept.payTo.toLowerCase();
-          if (!payToMap.has(payTo)) {
-            payToMap.set(payTo, {
-              payTo: accept.payTo,
-              resources: [],
-              serviceName: extractServiceName(accept.resource)
-            });
+// Query Bitquery for top users of a service (grouped by Sender)
+async function getTopUsersOfService(receiverAddress) {
+  const query = `query MyQuery {
+    EVM(dataset: combined, network: base) {
+      Transfers(
+        orderBy: {descendingByField: "amount7days"}
+        where: {
+          Block: {Time: {since_relative: {days_ago: 7}}}, 
+          Transfer: {
+            Currency: {SmartContract: {is: "${USDC_CONTRACT}"}}, 
+            Receiver: {is: "${receiverAddress}"}
           }
-          payToMap.get(payTo).resources.push(accept.resource);
         }
+      ) {
+        Transfer {
+          Sender
+        }
+        amount7days: sum(of: Transfer_Amount)
+        amountInUSD7days: sum(of: Transfer_AmountInUSD)
+        totalTransactions7days: count(distinct: Transaction_Hash)
+        transactions24h: count(
+          distinct: Transaction_Hash
+          if: {Block: {Time: {since_relative: {hours_ago: 24}}}}
+        )
       }
     }
-  }
+  }`;
 
-  console.log(`Found ${payToMap.size} unique payTo addresses`);
+  try {
+    const response = await fetch(BITQUERY_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${BITQUERY_TOKEN}`
+      },
+      body: JSON.stringify({
+        query: query,
+        variables: {}
+      })
+    });
+
+    const result = await response.json();
+    
+    if (result.errors) {
+      console.error(`Error querying Bitquery:`, result.errors);
+      return null;
+    }
+
+    // Bitquery returns grouped results by Sender when Sender is in Transfer object
+    const transfers = result.data?.EVM?.Transfers || [];
+    
+    // Process and sort by amount (already sorted by query, but ensure descending)
+    const users = transfers
+      .filter(t => t.Transfer && t.Transfer.Sender)
+      .map(t => ({
+        sender: t.Transfer.Sender,
+        amount7days: parseFloat(t.amount7days) || 0,
+        amountInUSD7days: parseFloat(t.amountInUSD7days) || 0,
+        totalTransactions7days: parseInt(t.totalTransactions7days) || 0,
+        transactions24h: parseInt(t.transactions24h) || 0
+      }))
+      .sort((a, b) => b.amount7days - a.amount7days);
+    
+    return users;
+  } catch (error) {
+    console.error(`Error fetching top users:`, error);
+    return null;
+  }
+}
+
+// Query Bitquery for services paid by an address
+async function getServicesPaidByAddress(senderAddress) {
+  const query = `query MyQuery {
+    EVM(dataset: combined, network: base) {
+      Transfers(
+        where: {
+          Block: {Time: {since_relative: {days_ago: 7}}}, 
+          Transfer: {
+            Currency: {SmartContract: {is: "${USDC_CONTRACT}"}}, 
+            Sender: {is: "${senderAddress}"}
+          }
+        }
+      ) {
+        Transfer {
+          Receiver
+        }
+        amount7days: sum(of: Transfer_Amount)
+        amountInUSD7days: sum(of: Transfer_AmountInUSD)
+        totalTransactions7days: count(distinct: Transaction_Hash)
+        transactions24h: count(
+          distinct: Transaction_Hash
+          if: {Block: {Time: {since_relative: {hours_ago: 24}}}}
+        )
+      }
+    }
+  }`;
+
+  try {
+    const response = await fetch(BITQUERY_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${BITQUERY_TOKEN}`
+      },
+      body: JSON.stringify({
+        query: query,
+        variables: {}
+      })
+    });
+
+    const result = await response.json();
+    
+    if (result.errors) {
+      console.error(`Error querying Bitquery:`, result.errors);
+      return null;
+    }
+
+    const transfers = result.data?.EVM?.Transfers || [];
+    
+    // Process results
+    const services = transfers
+      .filter(t => t.Transfer && t.Transfer.Receiver)
+      .map(t => ({
+        receiver: t.Transfer.Receiver,
+        amount7days: parseFloat(t.amount7days) || 0,
+        amountInUSD7days: parseFloat(t.amountInUSD7days) || 0,
+        totalTransactions7days: parseInt(t.totalTransactions7days) || 0,
+        transactions24h: parseInt(t.transactions24h) || 0
+      }))
+      .sort((a, b) => b.amount7days - a.amount7days);
+    
+    return services;
+  } catch (error) {
+    console.error(`Error fetching services paid by address:`, error);
+    return null;
+  }
+}
+
+// Create readline interface
+function createReadlineInterface() {
+  return readline.createInterface({
+    input: process.stdin,
+    output: process.stdout
+  });
+}
+
+// Prompt user for input
+function promptUser(rl, question) {
+  return new Promise((resolve) => {
+    rl.question(question, (answer) => {
+      resolve(answer.trim());
+    });
+  });
+}
+
+// Format numbers
+function formatNumber(num) {
+  if (num >= 1000000) {
+    return (num / 1000000).toFixed(2) + 'M';
+  } else if (num >= 1000) {
+    return (num / 1000).toFixed(2) + 'K';
+  }
+  return num.toFixed(2);
+}
+
+function formatUSDC(amount) {
+  // Bitquery already returns amounts in USDC (human-readable), not in smallest units
+  return formatNumber(amount);
+}
+
+// Option 1: Top services
+async function showTopServices(payToMap) {
   console.log('Fetching payment stats from Bitquery...\n');
 
   // Fetch payment stats for each payTo address
@@ -253,21 +396,6 @@ async function main() {
   console.log('TOP X402 SERVICES BY PAYMENT VOLUME (7 DAYS)');
   console.log('='.repeat(120));
   console.log();
-  
-  // Format numbers
-  function formatNumber(num) {
-    if (num >= 1000000) {
-      return (num / 1000000).toFixed(2) + 'M';
-    } else if (num >= 1000) {
-      return (num / 1000).toFixed(2) + 'K';
-    }
-    return num.toFixed(2);
-  }
-
-  function formatUSDC(amount) {
-    // Bitquery already returns amounts in USDC (human-readable), not in smallest units
-    return formatNumber(amount);
-  }
 
   // Display top services
   const topN = Math.min(50, results.length);
@@ -291,6 +419,204 @@ async function main() {
   console.log('='.repeat(120));
   console.log(`Total services analyzed: ${results.length}`);
   console.log('='.repeat(120));
+  console.log();
+}
+
+// Option 2: Top users of a service
+async function showTopUsersOfService(rl, payToMap) {
+  const serviceAddress = await promptUser(rl, 'Enter the service payTo address: ');
+  
+  if (!serviceAddress || !serviceAddress.startsWith('0x')) {
+    console.log('Invalid address format. Please enter a valid Ethereum address.\n');
+    return;
+  }
+
+  console.log('\nFetching top users...\n');
+  const users = await getTopUsersOfService(serviceAddress.toLowerCase());
+  
+  if (!users || users.length === 0) {
+    console.log('No users found for this service in the last 7 days.\n');
+    return;
+  }
+
+  // Find service name if available
+  const serviceInfo = payToMap.get(serviceAddress.toLowerCase());
+  const serviceName = serviceInfo ? serviceInfo.serviceName : 'Unknown Service';
+
+  console.log('='.repeat(120));
+  console.log(`TOP USERS OF SERVICE: ${serviceName}`);
+  console.log(`Address: ${serviceAddress}`);
+  console.log('='.repeat(120));
+  console.log();
+  console.log(`${'Rank'.padEnd(6)}${'User Address'.padEnd(44)}${'Amount (USDC)'.padEnd(15)}${'Txs 7d'.padEnd(10)}${'Txs 24h'.padEnd(10)}`);
+  console.log('-'.repeat(120));
+
+  const topN = Math.min(50, users.length);
+  for (let i = 0; i < topN; i++) {
+    const user = users[i];
+    const rank = (i + 1).toString().padEnd(6);
+    const address = user.sender.padEnd(44);
+    const amount = formatUSDC(user.amount7days).padEnd(15);
+    const txs7d = user.totalTransactions7days.toString().padEnd(10);
+    const txs24h = user.transactions24h.toString().padEnd(10);
+    
+    console.log(`${rank}${address}${amount}${txs7d}${txs24h}`);
+  }
+
+  console.log();
+  console.log('='.repeat(120));
+  console.log(`Total users found: ${users.length}`);
+  console.log('='.repeat(120));
+  console.log();
+}
+
+// Option 3: Services paid by an address
+async function showServicesPaidByAddress(rl, payToMap) {
+  const senderAddress = await promptUser(rl, 'Enter the sender address: ');
+  
+  if (!senderAddress || !senderAddress.startsWith('0x')) {
+    console.log('Invalid address format. Please enter a valid Ethereum address.\n');
+    return;
+  }
+
+  console.log('\nFetching services paid by this address...\n');
+  const services = await getServicesPaidByAddress(senderAddress.toLowerCase());
+  
+  if (!services || services.length === 0) {
+    console.log('No services found paid by this address in the last 7 days.\n');
+    return;
+  }
+
+  // Match receivers with known services
+  const matchedServices = services
+    .map(service => {
+      const serviceInfo = payToMap.get(service.receiver.toLowerCase());
+      return {
+        ...service,
+        serviceName: serviceInfo ? serviceInfo.serviceName : 'Unknown Service',
+        isKnownService: !!serviceInfo
+      };
+    })
+    .sort((a, b) => {
+      // Sort known services first, then by amount
+      if (a.isKnownService !== b.isKnownService) {
+        return b.isKnownService - a.isKnownService;
+      }
+      return b.amount7days - a.amount7days;
+    });
+
+  console.log('='.repeat(120));
+  console.log(`SERVICES PAID BY ADDRESS: ${senderAddress}`);
+  console.log('='.repeat(120));
+  console.log();
+  console.log(`${'Rank'.padEnd(6)}${'Service Name'.padEnd(40)}${'Receiver Address'.padEnd(44)}${'Amount (USDC)'.padEnd(15)}${'Txs 7d'.padEnd(10)}${'Txs 24h'.padEnd(10)}`);
+  console.log('-'.repeat(120));
+
+  const topN = Math.min(50, matchedServices.length);
+  for (let i = 0; i < topN; i++) {
+    const service = matchedServices[i];
+    const rank = (i + 1).toString().padEnd(6);
+    const serviceName = (service.serviceName.length > 38 ? service.serviceName.substring(0, 35) + '...' : service.serviceName).padEnd(40);
+    const receiver = service.receiver.padEnd(44);
+    const amount = formatUSDC(service.amount7days).padEnd(15);
+    const txs7d = service.totalTransactions7days.toString().padEnd(10);
+    const txs24h = service.transactions24h.toString().padEnd(10);
+    
+    console.log(`${rank}${serviceName}${receiver}${amount}${txs7d}${txs24h}`);
+  }
+
+  console.log();
+  console.log('='.repeat(120));
+  console.log(`Total services found: ${matchedServices.length}`);
+  const knownServices = matchedServices.filter(s => s.isKnownService).length;
+  console.log(`Known x402 services: ${knownServices}`);
+  console.log('='.repeat(120));
+  console.log();
+}
+
+// Main menu loop
+async function showMenu(rl, payToMap) {
+  while (true) {
+    console.log('='.repeat(60));
+    console.log('X402 SERVICES ANALYTICS');
+    console.log('='.repeat(60));
+    console.log('1. Top services (by payment volume)');
+    console.log('2. Top users of a service');
+    console.log('3. Services paid by an address');
+    console.log('Press Ctrl+C to exit');
+    console.log('='.repeat(60));
+    
+    const choice = await promptUser(rl, '\nEnter your choice (1-3): ');
+    
+    try {
+      switch (choice) {
+        case '1':
+          await showTopServices(payToMap);
+          break;
+        case '2':
+          await showTopUsersOfService(rl, payToMap);
+          break;
+        case '3':
+          await showServicesPaidByAddress(rl, payToMap);
+          break;
+        default:
+          console.log('Invalid choice. Please enter 1, 2, or 3.\n');
+      }
+    } catch (error) {
+      console.error('Error:', error.message);
+      console.log();
+    }
+  }
+}
+
+// Main function
+async function main() {
+  const rl = createReadlineInterface();
+  
+  // Handle Ctrl+C gracefully
+  rl.on('SIGINT', () => {
+    console.log('\n\nExiting...');
+    rl.close();
+    process.exit(0);
+  });
+
+  try {
+    console.log('Fetching x402 resources...');
+    const resources = await fetchX402Resources();
+    
+    console.log(`Found ${resources.length} resources`);
+    console.log('Extracting payTo addresses and resources...\n');
+
+    // Extract unique payTo addresses with their associated resources
+    const payToMap = new Map();
+    
+    for (const item of resources) {
+      if (item.accepts && Array.isArray(item.accepts)) {
+        for (const accept of item.accepts) {
+          if (accept.payTo && accept.resource) {
+            const payTo = accept.payTo.toLowerCase();
+            if (!payToMap.has(payTo)) {
+              payToMap.set(payTo, {
+                payTo: accept.payTo,
+                resources: [],
+                serviceName: extractServiceName(accept.resource)
+              });
+            }
+            payToMap.get(payTo).resources.push(accept.resource);
+          }
+        }
+      }
+    }
+
+    console.log(`Found ${payToMap.size} unique payTo addresses\n`);
+    
+    // Show menu
+    await showMenu(rl, payToMap);
+  } catch (error) {
+    console.error('Fatal error:', error);
+    rl.close();
+    process.exit(1);
+  }
 }
 
 // Run the application
