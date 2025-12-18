@@ -20,7 +20,7 @@ A terminal application that fetches and displays the top **x402 services** by pa
 
 1. Clone the repository:
 ```bash
-git clone <repository-url>
+git clone https://github.com/Kshitij0O7/top-x402-services
 cd x402-summary
 ```
 
